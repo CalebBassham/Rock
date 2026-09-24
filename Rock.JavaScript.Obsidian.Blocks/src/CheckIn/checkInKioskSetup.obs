@@ -515,24 +515,42 @@
     }
 
     /**
+     * Applies campus and kiosk selections that were resolved from the page URL.
+     * These override a previously saved configuration so an explicit link wins.
+     */
+    function applyUrlSelections(): void {
+        if (blockConfiguration.initialKioskId) {
+            campusId.value = blockConfiguration.initialCampusId ?? "";
+            kioskId.value = blockConfiguration.initialKioskId;
+            return;
+        }
+
+        if (blockConfiguration.initialCampusId) {
+            campusId.value = blockConfiguration.initialCampusId;
+        }
+    }
+
+    /**
      * Attempts to restore the temporary configuration from a theme selection
      * redirect. If the temporary configuration was found then the UI state is
      * restored.
+     *
+     * @returns True when a current temporary configuration was restored.
      */
-    function attemptRestoreOfTemporaryConfiguration(): void {
+    function attemptRestoreOfTemporaryConfiguration(): boolean {
         try {
             const json = localStorage.getItem("Rock.CheckIn.CheckInKiosk.TemporaryConfiguration");
             localStorage.removeItem("Rock.CheckIn.CheckInKiosk.TemporaryConfiguraiton");
 
             if (!json) {
-                return;
+                return false;
             }
 
             const tempConfig: TemporaryConfig = JSON.parse(json);
 
             // Configuration is only valid for 5 seconds.
             if (!tempConfig.timestamp || tempConfig.timestamp + 5000 < Date.now()) {
-                return;
+                return false;
             }
 
             campusId.value = tempConfig.campusId ?? "";
@@ -541,9 +559,11 @@
             manualOptions.value = tempConfig.manualOptions;
 
             isUsingCustomConfiguration.value = true;
+
+            return true;
         }
         catch {
-            return;
+            return false;
         }
     }
 
@@ -728,7 +748,7 @@
 
     // #endregion
 
-    attemptRestoreOfTemporaryConfiguration();
+    const didRestoreTemporaryConfiguration = attemptRestoreOfTemporaryConfiguration();
 
     watch(kioskId, () => {
         updateCameraItems();
@@ -744,7 +764,10 @@
 
     onMounted(() => updateActions());
 
-    setInitialValues();
+    if (!didRestoreTemporaryConfiguration) {
+        setInitialValues();
+        applyUrlSelections();
+    }
 
     if (blockConfiguration.kioskConfiguration) {
         configureKiosk(blockConfiguration.kioskConfiguration, blockConfiguration.currentTheme ?? "");

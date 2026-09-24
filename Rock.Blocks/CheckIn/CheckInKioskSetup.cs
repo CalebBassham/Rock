@@ -104,6 +104,7 @@ namespace Rock.Blocks.CheckIn
         private static class PageParameterKey
         {
             public const string KioskId = "KioskId";
+            public const string CampusId = "CampusId";
             public const string CheckinConfigId = "CheckinConfigId";
             public const string GroupTypeIds = "GroupTypeIds";
             public const string GroupIds = "GroupIds";
@@ -120,6 +121,8 @@ namespace Rock.Blocks.CheckIn
             RequestContext.Response.AddCssLink( RequestContext.ResolveRockUrl( "~/Styles/Blocks/Checkin/CheckInKiosk.css" ), true );
 
             var director = new CheckInDirector( RockContext );
+            var campuses = GetCampusesAndKiosks( RockContext );
+            var urlSelections = GetUrlDropdownSelections( campuses );
 
             var kioskConfiguration = await GetConfigurationByUrlAsync( director )
                 ?? await GetConfigurationByIpOrNameAsync( director );
@@ -131,7 +134,9 @@ namespace Rock.Blocks.CheckIn
                 IsManualSetupAllowed = GetAttributeValue( AttributeKey.AllowManualSetup ).AsBoolean(),
                 IsConfigureByLocationEnabled = GetAttributeValue( AttributeKey.EnableLocationSharing ).AsBoolean(),
                 GeoLocationCacheInMinutes = GetAttributeValue( AttributeKey.TimeToCacheKioskLocation ).AsInteger(),
-                Campuses = GetCampusesAndKiosks( RockContext ),
+                Campuses = campuses,
+                InitialCampusId = urlSelections.CampusId,
+                InitialKioskId = urlSelections.KioskId,
                 CurrentTheme = PageParameter( PageParameterKey.Theme )?.ToLower()
                     .IfEmpty( PageCache.Layout?.Site?.Theme?.ToLower() ),
                 Templates = director.GetConfigurationTemplateBags(),
@@ -227,6 +232,70 @@ namespace Rock.Blocks.CheckIn
             }
 
             return campusBags;
+        }
+
+        /// <summary>
+        /// Resolves the <see cref="PageParameterKey.CampusId"/> and <see cref="PageParameterKey.KioskId"/>
+        /// query string values to the encrypted identifiers used by the setup dropdowns.
+        /// </summary>
+        /// <param name="campuses">The campuses and kiosks available for manual setup.</param>
+        /// <returns>The campus and kiosk identifiers to pre-select, when the URL values match a known item.</returns>
+        private (string CampusId, string KioskId) GetUrlDropdownSelections( List<CampusBag> campuses )
+        {
+            var urlCampusId = PageParameter( PageParameterKey.CampusId ).AsIntegerOrNull();
+            var urlKioskId = PageParameter( PageParameterKey.KioskId ).AsIntegerOrNull();
+
+            string campusIdKey = null;
+            string kioskIdKey = null;
+
+            if ( urlCampusId.HasValue )
+            {
+                var campus = CampusCache.Get( urlCampusId.Value, RockContext );
+
+                if ( campus != null && campuses.Any( c => c.Id == campus.IdKey ) )
+                {
+                    campusIdKey = campus.IdKey;
+                }
+            }
+
+            if ( urlKioskId.HasValue )
+            {
+                foreach ( var campus in campuses )
+                {
+                    var kiosk = campus.Kiosks?.FirstOrDefault( k => k.IdNumber == urlKioskId.Value );
+
+                    if ( kiosk == null )
+                    {
+                        continue;
+                    }
+
+                    kioskIdKey = kiosk.Id;
+
+                    // The kiosk list is filtered by the selected campus, so select
+                    // that campus when the URL did not already specify one.
+                    if ( campusIdKey == null && campus.Id.IsNotNullOrWhiteSpace() )
+                    {
+                        campusIdKey = campus.Id;
+                    }
+
+                    break;
+                }
+            }
+
+            if ( kioskIdKey != null )
+            {
+                // An empty campus id is the bucket of kiosks that are not assigned to a campus.
+                var campusForKioskCheck = campusIdKey ?? string.Empty;
+                var selectedCampus = campuses.FirstOrDefault( c => c.Id == campusForKioskCheck );
+                var isKioskInSelectedCampus = selectedCampus?.Kiosks?.Any( k => k.Id == kioskIdKey ) == true;
+
+                if ( !isKioskInSelectedCampus )
+                {
+                    kioskIdKey = null;
+                }
+            }
+
+            return (campusIdKey, kioskIdKey);
         }
 
         /// <summary>

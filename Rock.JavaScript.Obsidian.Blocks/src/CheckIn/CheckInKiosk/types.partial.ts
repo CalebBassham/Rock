@@ -50,6 +50,12 @@ export type CheckInKioskOptionsBag = {
 
     campuses?: CampusBag[] | null;
 
+    /** Encrypted campus identifier to pre-select from the CampusId query string. */
+    initialCampusId?: string | null;
+
+    /** Encrypted kiosk identifier to pre-select from the KioskId query string. */
+    initialKioskId?: string | null;
+
     currentTheme?: string | null;
 
     templates?: ConfigurationTemplateBag[] | null;
