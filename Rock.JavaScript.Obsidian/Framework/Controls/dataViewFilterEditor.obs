@@ -2,13 +2,24 @@
 <template>
     <LoadingIndicator v-if="isLoadingTypes" />
     <NotificationBox v-else-if="loadError" alertType="danger">{{ loadError }}</NotificationBox>
-    <div v-else class="data-view-filter-editor">
+    <div v-else class="data-view-filter-editor" :class="{ 'is-filter-dragging': isDragging }">
         <DataViewFilterNode v-model="internalValue"
                             :entityTypeGuid="entityTypeGuid"
                             :availableFilterTypes="availableFilterTypes"
+                            :dragOptions="dragOptions"
                             :isRoot="true" />
     </div>
 </template>
+
+<style scoped>
+/* While dragging, show empty groups as drop zones. */
+.is-filter-dragging :deep(.filter-group-list-empty) {
+    display: flex;
+    min-height: 48px;
+    border: 1px dashed var(--color-interface-soft);
+    border-radius: var(--rounded-small);
+}
+</style>
 
 <script setup lang="ts">
     import { PropType, ref, watch } from "vue";
@@ -18,11 +29,12 @@
     import type { Guid } from "@Obsidian/Types";
     import { useSecurityGrantToken } from "@Obsidian/Utility/block";
     import { useHttp } from "@Obsidian/Utility/http";
+    import { IDragSourceOptions } from "@Obsidian/Directives/dragDrop";
     import { DataFilterTypeItemBag } from "@Obsidian/ViewModels/Controls/dataFilterTypeItemBag";
     import { DataViewFilterBag } from "@Obsidian/ViewModels/Reporting/dataViewFilterBag";
     import { DataFilterGetAvailableTypesOptionsBag } from "@Obsidian/ViewModels/Rest/Controls/dataFilterGetAvailableTypesOptionsBag";
     import { FilterExpressionType } from "@Obsidian/Enums/Reporting/filterExpressionType";
-    import { newGuid } from "@Obsidian/Utility/guid";
+    import { areEqual, newGuid } from "@Obsidian/Utility/guid";
 
     const props = defineProps({
         modelValue: {
@@ -53,6 +65,60 @@
     const isLoadingTypes = ref<boolean>(false);
     const loadError = ref<string>("");
     const isApplyingExternalModel = ref<boolean>(false);
+    const isDragging = ref<boolean>(false);
+
+    /*
+        11/28/26 - CLAUDE
+
+        A single drag and drop service is shared by every filter group in this
+        editor, so a filter or group can be dragged out of one group and into
+        any other group. Each group's child list is both a drag source and a
+        drag target, and identifies its group with a data-filter-group-guid
+        attribute. The move itself is applied to the full filter tree here,
+        since only the editor holds the whole tree.
+
+        Reason: Allow filters and groups to be moved between filter groups.
+    */
+    const dragOptions: IDragSourceOptions = {
+        id: newGuid(),
+        copyElement: false,
+        startDrag(operation, handle): boolean {
+            // Only start from a drag handle that belongs to an item directly
+            // in this container, not to an item in a nested group.
+            if (!handle.closest(".filter-drag-handle")) {
+                return false;
+            }
+
+            return handle.closest(".filter-group-list") === operation.sourceContainer;
+        },
+        acceptDrop(operation): boolean {
+            // A group can't be dropped into itself or one of its own descendants.
+            return !!operation.targetContainer && !operation.element.contains(operation.targetContainer);
+        },
+        dragBegin(): void {
+            isDragging.value = true;
+        },
+        dragEnd(): void {
+            isDragging.value = false;
+        },
+        dragDrop(operation): void {
+            const sourceGroupGuid = (operation.sourceContainer as HTMLElement).dataset.filterGroupGuid;
+            const targetGroupGuid = (operation.targetContainer as HTMLElement | undefined)?.dataset.filterGroupGuid;
+
+            if (!sourceGroupGuid || !targetGroupGuid || operation.targetIndex === undefined) {
+                operation.sourceContainer.insertBefore(operation.element, operation.sourceSibling ?? null);
+                return;
+            }
+
+            const isMoved = moveFilterNode(sourceGroupGuid, operation.sourceIndex, targetGroupGuid, operation.targetIndex);
+
+            // The drag library has already moved the element. Put it back
+            // when the tree wasn't changed so the page matches the filters.
+            if (!isMoved) {
+                operation.sourceContainer.insertBefore(operation.element, operation.sourceSibling ?? null);
+            }
+        }
+    };
 
     // #endregion Values
 
@@ -87,6 +153,79 @@
 
     function createDefaultDataViewFilter(): DataViewFilterBag {
         return createGroupNode(FilterExpressionType.GroupAll);
+    }
+
+    /**
+     * Finds the filter group with the given unique identifier in the tree.
+     *
+     * @param node The node to start searching from.
+     * @param guid The unique identifier of the group to find.
+     *
+     * @returns The matching group or undefined if it was not found.
+     */
+    function findGroupNode(node: DataViewFilterBag, guid: string): DataViewFilterBag | undefined {
+        if (node.expressionType === FilterExpressionType.Filter) {
+            return undefined;
+        }
+
+        if (areEqual(node.guid, guid)) {
+            return node;
+        }
+
+        for (const child of node.childFilters ?? []) {
+            const match = findGroupNode(child, guid);
+
+            if (match) {
+                return match;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Moves a filter or group from one position in a filter group to a
+     * position in the same or another filter group.
+     *
+     * @param sourceGroupGuid The unique identifier of the group the node is being moved out of.
+     * @param sourceIndex The position of the node in the source group.
+     * @param targetGroupGuid The unique identifier of the group the node is being moved into.
+     * @param targetIndex The position the node should have in the target group.
+     *
+     * @returns true if the node was moved; otherwise false.
+     */
+    function moveFilterNode(sourceGroupGuid: string, sourceIndex: number, targetGroupGuid: string, targetIndex: number): boolean {
+        const tree = cloneFilterNode(internalValue.value);
+        const sourceGroup = findGroupNode(tree, sourceGroupGuid);
+        const targetGroup = findGroupNode(tree, targetGroupGuid);
+
+        if (!sourceGroup?.childFilters || !targetGroup) {
+            return false;
+        }
+
+        if (sourceIndex < 0 || sourceIndex >= sourceGroup.childFilters.length) {
+            return false;
+        }
+
+        const isSameGroup = sourceGroup === targetGroup;
+
+        if (isSameGroup && sourceIndex === targetIndex) {
+            return false;
+        }
+
+        const [movedNode] = sourceGroup.childFilters.splice(sourceIndex, 1);
+
+        // Moving a group into its own descendant would detach it from the tree.
+        if (findGroupNode(movedNode, targetGroupGuid)) {
+            return false;
+        }
+
+        targetGroup.childFilters = targetGroup.childFilters ?? [];
+        targetGroup.childFilters.splice(Math.min(Math.max(targetIndex, 0), targetGroup.childFilters.length), 0, movedNode);
+
+        internalValue.value = tree;
+
+        return true;
     }
 
     async function loadAvailableFilterTypes(): Promise<void> {

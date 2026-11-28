@@ -8,6 +8,9 @@
            type="widget">
         <template #title>
             <div class="filter-header">
+                <span v-if="!isRoot && dragOptions" class="filter-drag-handle" title="Drag to move this group" @click.stop>
+                    <i class="ti ti-grip-vertical"></i>
+                </span>
                 <HighlightLabel class="filter-header-icon" labelType="info"><i class="ti ti-filter-2"></i></HighlightLabel>
 
                 <div class="filter-header-group">
@@ -76,19 +79,29 @@
             </template>
         </template>
 
-        <div v-if="childFilters.length" class="filter-group-list">
+        <p v-if="!childFilters.length" class="text-muted">No filters. Click "Add Filter" or "Add Group" to get started.</p>
+
+        <!--
+            The list is always rendered, even when empty, so that filters and
+            groups can be dragged into an empty group. It must only contain
+            the child nodes because the drag indexes are element positions.
+        -->
+        <div class="filter-group-list"
+             :class="{ 'filter-group-list-empty': !childFilters.length }"
+             :data-filter-group-guid="node.guid"
+             v-drag-source="dragOptions"
+             v-drag-target="dragOptions?.id">
             <DataViewFilterNode v-for="(child, index) in childFilters"
                                 :key="child.guid"
                                 :modelValue="child"
                                 :entityTypeGuid="entityTypeGuid"
                                 :availableFilterTypes="availableFilterTypes"
+                                :dragOptions="dragOptions"
                                 :isRoot="false"
                                 :isExpanded="true"
                                 @update:modelValue="onUpdateChild(index, $event)"
                                 @delete="removeChild(index)" />
         </div>
-
-        <p v-else class="text-muted">No filters. Click "Add Filter" or "Add Group" to get started.</p>
     </Panel>
 
     <Panel v-else
@@ -98,6 +111,9 @@
            @update:modelValue="onFilterExpandedUpdate">
         <template #title>
             <div class="filter-header">
+                <span v-if="dragOptions" class="filter-drag-handle" title="Drag to move this filter" @click.stop>
+                    <i class="ti ti-grip-vertical"></i>
+                </span>
                 <HighlightLabel class="filter-header-icon" labelType="success" iconCssClass="ti ti-filter"></HighlightLabel>
 
                 <div class="filter-header-group">
@@ -166,6 +182,15 @@
     gap: var(--spacing-large);
 }
 
+.filter-group-list-empty {
+    display: none;
+}
+
+.filter-drag-handle {
+    cursor: grab;
+    color: var(--color-interface-medium);
+}
+
 .filter-item-editor:empty {
     display: none;
 }
@@ -216,6 +241,7 @@
     import NotificationBox from "@Obsidian/Controls/notificationBox.obs";
     import Panel from "@Obsidian/Controls/panel.obs";
     import RockButton from "@Obsidian/Controls/rockButton.obs";
+    import { DragSource as vDragSource, DragTarget as vDragTarget, IDragSourceOptions } from "@Obsidian/Directives/dragDrop";
     import { FilterExpressionType } from "@Obsidian/Enums/Reporting/filterExpressionType";
     import { FilterMode } from "@Obsidian/Enums/Reporting/filterMode";
     import type { Guid } from "@Obsidian/Types";
@@ -270,6 +296,14 @@
         isExpanded: {
             type: Boolean as PropType<boolean>,
             default: false
+        },
+        /**
+         * The drag and drop options shared by every group in the editor.
+         * When not provided, filters and groups can't be dragged.
+         */
+        dragOptions: {
+            type: Object as PropType<IDragSourceOptions>,
+            required: false
         }
     });
 
