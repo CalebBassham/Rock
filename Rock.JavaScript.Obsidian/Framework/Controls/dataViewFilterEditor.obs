@@ -350,6 +350,11 @@
             return;
         }
 
+        // Replacing the tree can remove the list a drag started in, and the
+        // drag directive then never reports the end of that drag. Clear the
+        // flag here so adding and removing filters is not left disabled.
+        isDragging.value = false;
+
         isApplyingExternalModel.value = true;
         internalValue.value = nextValue;
         isApplyingExternalModel.value = false;
