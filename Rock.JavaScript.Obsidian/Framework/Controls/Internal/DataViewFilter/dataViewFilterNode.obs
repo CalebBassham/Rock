@@ -316,7 +316,8 @@
 
     const http = useHttp();
     const securityGrantToken = useSecurityGrantToken();
-    const pendingSelectionCount = inject<Ref<number>>("dataViewFilterPendingSelectionCount", () => ref(0), true);
+    const pendingRequestCount = inject<Ref<number>>("dataViewFilterPendingRequestCount", () => ref(0), true);
+    const isDragging = inject<Ref<boolean>>("dataViewFilterIsDragging", () => ref(false), true);
     const node = ref<DataViewFilterBag>(cloneFilterNode(props.modelValue));
     const isNodeExpanded = ref<boolean>(props.isRoot || props.isExpanded);
     const componentDefinition = ref<DataFilterGetComponentResultsBag["componentDefinition"]>();
@@ -388,11 +389,17 @@
         isLoadingComponent.value = true;
         errorMessage.value = "";
 
+        // A newly chosen filter type only reaches the filter tree when this
+        // request answers, so it also holds off drags until it settles.
+        pendingRequestCount.value++;
+
         const result = await http.post<DataFilterGetComponentResultsBag>("/api/v2/Controls/DataFilterGetComponent", undefined, {
             entityTypeGuid: props.entityTypeGuid,
             filterTypeGuid: selectedFilterTypeGuidOrEmptyString.value,
             selection: node.value.selection,
             securityGrantToken: securityGrantToken.value
+        }).finally(() => {
+            pendingRequestCount.value--;
         });
 
         if (result.isSuccess && result.data) {
@@ -425,7 +432,7 @@
 
         // The editor does not start a drag while this request is in flight,
         // because moving this filter to another group would discard the answer.
-        pendingSelectionCount.value++;
+        pendingRequestCount.value++;
 
         const result = await http.post<DataFilterGetSelectionResultsBag>("/api/v2/Controls/DataFilterGetSelection", undefined, {
             entityTypeGuid: props.entityTypeGuid,
@@ -433,7 +440,7 @@
             componentData: componentData.value,
             securityGrantToken: securityGrantToken.value
         }).finally(() => {
-            pendingSelectionCount.value--;
+            pendingRequestCount.value--;
         });
 
         if (result.isSuccess && result.data) {
@@ -492,16 +499,29 @@
     }
 
     function addFilter(): void {
+        // The drag library is holding elements of these lists during a drag.
+        if (isDragging.value) {
+            return;
+        }
+
         node.value.childFilters = [...childFilters.value, createFilterNode()];
         emitNode();
     }
 
     function addGroup(): void {
+        if (isDragging.value) {
+            return;
+        }
+
         node.value.childFilters = [...childFilters.value, createGroupNode(FilterExpressionType.GroupAll)];
         emitNode();
     }
 
     function removeChild(index: number): void {
+        if (isDragging.value) {
+            return;
+        }
+
         const newChildren = [...childFilters.value];
         newChildren.splice(index, 1);
         node.value.childFilters = newChildren;
