@@ -80,6 +80,10 @@
     provide("dataViewFilterPendingRequestCount", pendingRequestCount);
     provide("dataViewFilterIsDragging", isDragging);
 
+    // The filters and groups the person has collapsed. A node moved to another
+    // group is recreated, and reads this to come back collapsed.
+    provide("dataViewFilterCollapsedNodeGuids", new Set<string>());
+
     /*
         11/28/26 - CLAUDE
 

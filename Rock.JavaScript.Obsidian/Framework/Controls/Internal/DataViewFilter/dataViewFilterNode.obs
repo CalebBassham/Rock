@@ -1,11 +1,12 @@
 <!-- Copyright by the Spark Development Network; Licensed under the Rock Community License -->
 <template>
     <Panel v-if="!isFilter"
-           :modelValue="true"
+           :modelValue="isNodeExpanded"
            class="filter-group"
            :class="{ 'filter-root': isRoot }"
            :hasCollapse="!isRoot"
-           type="widget">
+           type="widget"
+           @update:modelValue="onExpandedUpdate">
         <template #title>
             <div class="filter-header">
                 <span v-if="!isRoot && dragOptions" class="filter-drag-handle" title="Drag to move this group" @click.stop>
@@ -110,7 +111,7 @@
            :modelValue="isNodeExpanded"
            class="filter-item"
            hasCollapse
-           @update:modelValue="onFilterExpandedUpdate">
+           @update:modelValue="onExpandedUpdate">
         <template #title>
             <div class="filter-header">
                 <span v-if="dragOptions" class="filter-drag-handle" title="Drag to move this filter" @click.stop>
@@ -319,7 +320,8 @@
     const pendingRequestCount = inject<Ref<number>>("dataViewFilterPendingRequestCount", () => ref(0), true);
     const isDragging = inject<Ref<boolean>>("dataViewFilterIsDragging", () => ref(false), true);
     const node = ref<DataViewFilterBag>(cloneFilterNode(props.modelValue));
-    const isNodeExpanded = ref<boolean>(props.isRoot || props.isExpanded);
+    const collapsedNodeGuids = inject<Set<string>>("dataViewFilterCollapsedNodeGuids", () => new Set<string>(), true);
+    const isNodeExpanded = ref<boolean>(props.isRoot || (props.isExpanded && !collapsedNodeGuids.has(props.modelValue.guid ?? "")));
     const componentDefinition = ref<DataFilterGetComponentResultsBag["componentDefinition"]>();
     const componentData = ref<Record<string, string>>({});
     const isLoadingComponent = ref(false);
@@ -494,8 +496,19 @@
         componentData.value = { ...value };
     }
 
-    function onFilterExpandedUpdate(value: boolean): void {
+    function onExpandedUpdate(value: boolean): void {
         isNodeExpanded.value = value;
+
+        // Remember the state in the editor. Moving this node to another group
+        // recreates its component, which would otherwise open it again.
+        const guid = node.value.guid ?? "";
+
+        if (value) {
+            collapsedNodeGuids.delete(guid);
+        }
+        else {
+            collapsedNodeGuids.add(guid);
+        }
     }
 
     function addFilter(): void {
