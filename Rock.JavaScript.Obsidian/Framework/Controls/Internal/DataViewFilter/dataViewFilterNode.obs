@@ -9,7 +9,7 @@
         <template #title>
             <div class="filter-header">
                 <span v-if="!isRoot && dragOptions" class="filter-drag-handle" title="Drag to move this group" @click.stop>
-                    <i class="ti ti-grip-vertical"></i>
+                    <i class="ti ti-grip-vertical" aria-hidden="true"></i>
                 </span>
                 <HighlightLabel class="filter-header-icon" labelType="info"><i class="ti ti-filter-2"></i></HighlightLabel>
 
@@ -83,8 +83,9 @@
 
         <!--
             The list is always rendered, even when empty, so that filters and
-            groups can be dragged into an empty group. It must only contain
-            the child nodes because the drag indexes are element positions.
+            groups can be dragged into an empty group. Each child carries its
+            unique identifier so the editor can tell which node was dropped
+            and which node it was dropped in front of.
         -->
         <div class="filter-group-list"
              :class="{ 'filter-group-list-empty': !childFilters.length }"
@@ -93,6 +94,7 @@
              v-drag-target="dragOptions?.id">
             <DataViewFilterNode v-for="(child, index) in childFilters"
                                 :key="child.guid"
+                                :data-filter-guid="child.guid"
                                 :modelValue="child"
                                 :entityTypeGuid="entityTypeGuid"
                                 :availableFilterTypes="availableFilterTypes"
@@ -112,7 +114,7 @@
         <template #title>
             <div class="filter-header">
                 <span v-if="dragOptions" class="filter-drag-handle" title="Drag to move this filter" @click.stop>
-                    <i class="ti ti-grip-vertical"></i>
+                    <i class="ti ti-grip-vertical" aria-hidden="true"></i>
                 </span>
                 <HighlightLabel class="filter-header-icon" labelType="success" iconCssClass="ti ti-filter"></HighlightLabel>
 
@@ -231,7 +233,7 @@
 </style>
 
 <script setup lang="ts">
-    import { computed, nextTick, PropType, ref, watch } from "vue";
+    import { computed, inject, nextTick, PropType, Ref, ref, watch } from "vue";
     import ButtonGroup from "@Obsidian/Controls/buttonGroup.obs";
     import ConditionalWell from "@Obsidian/Controls/conditionalWell.obs";
     import DropDownList from "@Obsidian/Controls/dropDownList.obs";
@@ -314,6 +316,7 @@
 
     const http = useHttp();
     const securityGrantToken = useSecurityGrantToken();
+    const pendingSelectionCount = inject<Ref<number>>("dataViewFilterPendingSelectionCount", () => ref(0), true);
     const node = ref<DataViewFilterBag>(cloneFilterNode(props.modelValue));
     const isNodeExpanded = ref<boolean>(props.isRoot || props.isExpanded);
     const componentDefinition = ref<DataFilterGetComponentResultsBag["componentDefinition"]>();
@@ -420,11 +423,17 @@
             return;
         }
 
+        // The editor does not start a drag while this request is in flight,
+        // because moving this filter to another group would discard the answer.
+        pendingSelectionCount.value++;
+
         const result = await http.post<DataFilterGetSelectionResultsBag>("/api/v2/Controls/DataFilterGetSelection", undefined, {
             entityTypeGuid: props.entityTypeGuid,
             filterTypeGuid: selectedFilterTypeGuidOrEmptyString.value,
             componentData: componentData.value,
             securityGrantToken: securityGrantToken.value
+        }).finally(() => {
+            pendingSelectionCount.value--;
         });
 
         if (result.isSuccess && result.data) {

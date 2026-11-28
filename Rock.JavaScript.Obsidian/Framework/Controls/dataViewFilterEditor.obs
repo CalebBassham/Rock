@@ -22,7 +22,7 @@
 </style>
 
 <script setup lang="ts">
-    import { PropType, ref, watch } from "vue";
+    import { PropType, provide, ref, watch } from "vue";
     import DataViewFilterNode from "./Internal/DataViewFilter/dataViewFilterNode.obs";
     import LoadingIndicator from "@Obsidian/Controls/loadingIndicator.obs";
     import NotificationBox from "@Obsidian/Controls/notificationBox.obs";
@@ -67,6 +67,18 @@
     const isApplyingExternalModel = ref<boolean>(false);
     const isDragging = ref<boolean>(false);
 
+    /**
+     * The number of filters that are waiting on the server to turn an edit
+     * into a selection. Each filter node adds to this while its request is
+     * in flight.
+     */
+    const pendingSelectionCount = ref<number>(0);
+
+    /** The DOM node that followed the dragged element when the drag began. */
+    let dragOriginNextSibling: Node | null = null;
+
+    provide("dataViewFilterPendingSelectionCount", pendingSelectionCount);
+
     /*
         11/28/26 - CLAUDE
 
@@ -79,6 +91,20 @@
 
         Reason: Allow filters and groups to be moved between filter groups.
     */
+    /*
+        11/28/26 - CLAUDE
+
+        The drag library moves the dragged element itself, and it only knows
+        about elements. Vue marks the ends of each child list with empty text
+        nodes, so an element the library leaves at the end of a list sits
+        after Vue's end marker and later children render above it. To keep
+        the page and the filter tree the same, the move is described by the
+        unique identifiers of the nodes (never by element positions), the
+        element is always put back exactly where the drag started, and Vue
+        then lays out the result from the filter tree.
+
+        Reason: Element positions stop matching the filter tree after a drag.
+    */
     const dragOptions: IDragSourceOptions = {
         id: newGuid(),
         copyElement: false,
@@ -89,34 +115,51 @@
                 return false;
             }
 
+            // Moving a filter to another group recreates its editor. An edit
+            // the server has not answered yet would be lost, so wait for it.
+            if (pendingSelectionCount.value > 0) {
+                return false;
+            }
+
             return handle.closest(".filter-group-list") === operation.sourceContainer;
         },
         acceptDrop(operation): boolean {
             // A group can't be dropped into itself or one of its own descendants.
             return !!operation.targetContainer && !operation.element.contains(operation.targetContainer);
         },
-        dragBegin(): void {
+        dragBegin(operation): void {
             isDragging.value = true;
+            dragOriginNextSibling = operation.element.nextSibling;
         },
-        dragEnd(): void {
+        dragEnd(operation): void {
             isDragging.value = false;
+
+            // Runs after a drop and after a cancelled drag. Undo whatever the
+            // drag library did to the page; Vue applies any move from the tree.
+            const isOriginInSource = dragOriginNextSibling?.parentNode === operation.sourceContainer;
+            operation.sourceContainer.insertBefore(operation.element, isOriginInSource ? dragOriginNextSibling : null);
+            dragOriginNextSibling = null;
         },
         dragDrop(operation): void {
-            const sourceGroupGuid = (operation.sourceContainer as HTMLElement).dataset.filterGroupGuid;
+            const movedGuid = getElementFilterGuid(operation.element);
             const targetGroupGuid = (operation.targetContainer as HTMLElement | undefined)?.dataset.filterGroupGuid;
 
-            if (!sourceGroupGuid || !targetGroupGuid || operation.targetIndex === undefined) {
-                operation.sourceContainer.insertBefore(operation.element, operation.sourceSibling ?? null);
+            if (!movedGuid || !targetGroupGuid) {
                 return;
             }
 
-            const isMoved = moveFilterNode(sourceGroupGuid, operation.sourceIndex, targetGroupGuid, operation.targetIndex);
+            // Find the node the element was dropped in front of. Skip the
+            // drag library's preview copy, which carries the moved node's
+            // identifier, and anything that isn't a filter node.
+            let sibling: Element | null = operation.targetSibling ?? null;
+            let beforeGuid = sibling ? getElementFilterGuid(sibling) : undefined;
 
-            // The drag library has already moved the element. Put it back
-            // when the tree wasn't changed so the page matches the filters.
-            if (!isMoved) {
-                operation.sourceContainer.insertBefore(operation.element, operation.sourceSibling ?? null);
+            while (sibling && (!beforeGuid || areEqual(beforeGuid, movedGuid))) {
+                sibling = sibling.nextElementSibling;
+                beforeGuid = sibling ? getElementFilterGuid(sibling) : undefined;
             }
+
+            moveFilterNode(movedGuid, targetGroupGuid, beforeGuid ?? null);
         }
     };
 
@@ -163,7 +206,7 @@
      *
      * @returns The matching group or undefined if it was not found.
      */
-    function findGroupNode(node: DataViewFilterBag, guid: string): DataViewFilterBag | undefined {
+    function findGroupNode(node: DataViewFilterBag, guid: Guid): DataViewFilterBag | undefined {
         if (node.expressionType === FilterExpressionType.Filter) {
             return undefined;
         }
@@ -184,45 +227,80 @@
     }
 
     /**
-     * Moves a filter or group from one position in a filter group to a
-     * position in the same or another filter group.
+     * Finds the filter group that directly contains the node with the given
+     * unique identifier.
      *
-     * @param sourceGroupGuid The unique identifier of the group the node is being moved out of.
-     * @param sourceIndex The position of the node in the source group.
+     * @param node The group to start searching from.
+     * @param guid The unique identifier of the child node to find.
+     *
+     * @returns The containing group or undefined if the node was not found.
+     */
+    function findParentGroupNode(node: DataViewFilterBag, guid: Guid): DataViewFilterBag | undefined {
+        for (const child of node.childFilters ?? []) {
+            if (areEqual(child.guid, guid)) {
+                return node;
+            }
+
+            const match = findParentGroupNode(child, guid);
+
+            if (match) {
+                return match;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Gets the unique identifier of the filter node an element displays.
+     *
+     * @param element The element of a filter or group in a group's list.
+     *
+     * @returns The unique identifier or undefined if the element isn't a filter node.
+     */
+    function getElementFilterGuid(element: Element): Guid | undefined {
+        const nodeElement = element.matches("[data-filter-guid]")
+            ? element
+            : element.querySelector("[data-filter-guid]");
+
+        return (nodeElement as HTMLElement | null)?.dataset.filterGuid || undefined;
+    }
+
+    /**
+     * Moves a filter or group to a position in the same or another filter
+     * group.
+     *
+     * @param movedGuid The unique identifier of the node being moved.
      * @param targetGroupGuid The unique identifier of the group the node is being moved into.
-     * @param targetIndex The position the node should have in the target group.
+     * @param beforeGuid The unique identifier of the node in the target group to place the moved node in front of, or null to place it last.
      *
      * @returns true if the node was moved; otherwise false.
      */
-    function moveFilterNode(sourceGroupGuid: string, sourceIndex: number, targetGroupGuid: string, targetIndex: number): boolean {
+    function moveFilterNode(movedGuid: Guid, targetGroupGuid: Guid, beforeGuid: Guid | null): boolean {
         const tree = cloneFilterNode(internalValue.value);
-        const sourceGroup = findGroupNode(tree, sourceGroupGuid);
+        const sourceGroup = findParentGroupNode(tree, movedGuid);
         const targetGroup = findGroupNode(tree, targetGroupGuid);
 
         if (!sourceGroup?.childFilters || !targetGroup) {
             return false;
         }
 
-        if (sourceIndex < 0 || sourceIndex >= sourceGroup.childFilters.length) {
-            return false;
-        }
-
-        const isSameGroup = sourceGroup === targetGroup;
-
-        if (isSameGroup && sourceIndex === targetIndex) {
-            return false;
-        }
-
+        const sourceIndex = sourceGroup.childFilters.findIndex(c => areEqual(c.guid, movedGuid));
         const [movedNode] = sourceGroup.childFilters.splice(sourceIndex, 1);
 
-        // Moving a group into its own descendant would detach it from the tree.
+        // Moving a group into itself or its own descendant would detach it from the tree.
         if (findGroupNode(movedNode, targetGroupGuid)) {
             return false;
         }
 
         targetGroup.childFilters = targetGroup.childFilters ?? [];
-        targetGroup.childFilters.splice(Math.min(Math.max(targetIndex, 0), targetGroup.childFilters.length), 0, movedNode);
 
+        const beforeIndex = beforeGuid ? targetGroup.childFilters.findIndex(c => areEqual(c.guid, beforeGuid)) : -1;
+        const targetIndex = beforeIndex >= 0 ? beforeIndex : targetGroup.childFilters.length;
+
+        targetGroup.childFilters.splice(targetIndex, 0, movedNode);
+
+        // The watcher only emits when the tree actually changed.
         internalValue.value = tree;
 
         return true;
