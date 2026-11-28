@@ -87,18 +87,6 @@
     /*
         11/28/26 - CLAUDE
 
-        A single drag and drop service is shared by every filter group in this
-        editor, so a filter or group can be dragged out of one group and into
-        any other group. Each group's child list is both a drag source and a
-        drag target, and identifies its group with a data-filter-group-guid
-        attribute. The move itself is applied to the full filter tree here,
-        since only the editor holds the whole tree.
-
-        Reason: Allow filters and groups to be moved between filter groups.
-    */
-    /*
-        11/28/26 - CLAUDE
-
         The drag library moves the dragged element itself, and it only knows
         about elements. Vue marks the ends of each child list with empty text
         nodes, so an element the library leaves at the end of a list sits
